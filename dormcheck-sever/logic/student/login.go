@@ -227,9 +227,19 @@ func bindingLimit(role int) (int, string) {
 
 // LoginWithoutBind 仅用于登录获取 cookies，不进行绑定
 func LoginWithoutBind(stuID, plainPassword string) ([]*http.Cookie, error) {
+	return loginWithoutBind(stuID, plainPassword, config.GetInt("captcha_ai_attempts", 3))
+}
+
+// LoginWithoutBindOnce lets a paced recovery batch own retries. An AI or
+// CAPTCHA failure must not immediately submit several login requests.
+func LoginWithoutBindOnce(stuID, plainPassword string) ([]*http.Cookie, error) {
+	return loginWithoutBind(stuID, plainPassword, 1)
+}
+
+func loginWithoutBind(stuID, plainPassword string, attempts int) ([]*http.Cookie, error) {
 	var lastErr error
 
-	for i := 1; i <= config.GetInt("captcha_ai_attempts", 3); i++ {
+	for i := 1; i <= attempts; i++ {
 		log.Printf("🔁 第 %d 次尝试登录学号 %s...\n", i, stuID)
 
 		// 每次重试都必须重新获取验证码和预登录 cookies

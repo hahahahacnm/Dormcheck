@@ -81,6 +81,9 @@ type Student struct { // 存储学生信息（学号、密码、cookies等）
 	AuthFailureDays   int `gorm:"not null;default:0"`
 	AuthLastFailureAt *time.Time
 	AuthNoticeCount   int `gorm:"not null;default:0"`
+
+	// LastLogin records success; track AI/network and credential refresh failures separately.
+	CookieRefreshFailedAt *time.Time `gorm:"index"`
 }
 
 type Task struct {

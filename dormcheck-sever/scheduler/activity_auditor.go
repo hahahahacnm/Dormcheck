@@ -39,6 +39,10 @@ func StartActivityAuditor() <-chan struct{} {
 }
 
 func auditActivities(ready chan<- struct{}) {
+	auditActivitiesWithCookieRefresh(ready, true)
+}
+
+func auditActivitiesWithCookieRefresh(ready chan<- struct{}, allowCookieRefresh bool) {
 	activityAuditMu.Lock()
 	defer activityAuditMu.Unlock()
 	defer func() {
@@ -127,7 +131,7 @@ func auditActivities(ready chan<- struct{}) {
 			break
 		}
 		queried[selectedStudent] = true
-		activities, err := getAuditActivityList(selectedStudent)
+		activities, err := getAuditActivityListWithCookieRefresh(selectedStudent, allowCookieRefresh)
 		if err != nil {
 			if errors.Is(err, schoollogin.ErrSessionExpired) {
 				sessionFailures++
@@ -251,8 +255,12 @@ func auditActivities(ready chan<- struct{}) {
 }
 
 func getAuditActivityList(stuID string) ([]schoollogin.Activity, error) {
+	return getAuditActivityListWithCookieRefresh(stuID, true)
+}
+
+func getAuditActivityListWithCookieRefresh(stuID string, allowCookieRefresh bool) ([]schoollogin.Activity, error) {
 	activities, err := student.GetStudentActivityList(stuID)
-	if !errors.Is(err, schoollogin.ErrSessionExpired) {
+	if !allowCookieRefresh || !errors.Is(err, schoollogin.ErrSessionExpired) {
 		return activities, err
 	}
 	current, loadErr := database.GetStudentByStuID(stuID)

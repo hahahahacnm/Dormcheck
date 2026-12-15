@@ -3,16 +3,17 @@
     <div class="flex flex-wrap items-center justify-between gap-3">
       <div>
         <h2 class="text-base font-bold text-slate-900">人工恢复</h2>
-        <p class="mt-1 text-xs leading-5 text-slate-500">修复验证码或 AI 配置后，补刷已绑定且未锁定、未封禁的学生 Cookie，随后重新检查活动。</p>
+        <p class="mt-1 text-xs leading-5 text-slate-500">修复配置后，将今日刷新失败的未锁定、未封禁账号均匀安排在一小时内补刷。今日已成功的账号跳过，补刷后重新检查活动。</p>
       </div>
       <button type="button" :disabled="starting || status?.running || !loaded" class="inline-flex items-center gap-2 rounded-lg bg-blue-700 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-800 disabled:opacity-50" @click="start">
         <RefreshCw :size="16" :class="{ 'animate-spin': starting || status?.running }" />
-        {{ starting || status?.running ? '恢复中…' : '刷新全部 Cookie' }}
+        {{ starting || status?.running ? '恢复中…' : '补刷今日失败 Cookie' }}
       </button>
     </div>
     <div v-if="status?.stage" class="mt-3 rounded-lg bg-slate-50 px-3 py-2 text-xs leading-6 text-slate-600" role="status">
       <p>{{ status.message }}</p>
       <p>共 {{ status.total }} 个 · 成功 {{ status.success }} · 失败 {{ status.failed }} · 跳过 {{ status.skipped }}</p>
+      <p v-if="status.running && status.refresh_deadline_at">补刷计划截至 {{ new Date(status.refresh_deadline_at).toLocaleTimeString() }}；上游响应缓慢时可能延后。</p>
       <progress v-if="status.running && status.stage === 'refreshing'" class="mt-1 h-1.5 w-full accent-blue-600" :value="status.success + status.failed + status.skipped" :max="status.total || 1" />
     </div>
     <p v-if="error" class="mt-2 text-xs text-rose-700" role="alert">{{ error }} <button type="button" class="underline" @click="poll">重新读取进度</button></p>

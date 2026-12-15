@@ -10,6 +10,7 @@ export interface RecoveryStatus {
   message: string
   started_at: string
   finished_at: string | null
+  refresh_deadline_at: string | null
 }
 
 export async function getRecoveryStatus(): Promise<RecoveryStatus> {

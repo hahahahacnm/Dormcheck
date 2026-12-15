@@ -22,23 +22,19 @@ func StartCookieRefresher() {
 }
 
 var refreshMu sync.Mutex
-var recoveryRequested = make(chan struct{}, 1)
 var studentRefreshGroup singleflight.Group
 
 func refreshStudentCookies() {
-	if GetRecoveryStatus().Running {
-		return
-	}
-	if !refreshMu.TryLock() {
-		return
-	}
+	// Queue behind recovery rather than dropping a daily batch or interrupting
+	// its unattempted students. The persisted markers filter completed accounts.
+	refreshMu.Lock()
 	defer refreshMu.Unlock()
 	log.Println("🔄 正在刷新所有学生 cookies...")
 
 	var students []database.Student
 	now := time.Now()
 	dayStart := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
-	if err := database.DB.Where("stu_id IN (SELECT stu_id FROM user_students) AND auth_status <> 'locked' AND last_login < ? AND (auth_last_failure_at IS NULL OR auth_last_failure_at < ?)", dayStart, dayStart).Find(&students).Error; err != nil {
+	if err := database.DB.Where("stu_id IN (SELECT stu_id FROM user_students) AND auth_status <> 'locked' AND last_login < ? AND (auth_last_failure_at IS NULL OR auth_last_failure_at < ?) AND (cookie_refresh_failed_at IS NULL OR cookie_refresh_failed_at < ?)", dayStart, dayStart, dayStart).Find(&students).Error; err != nil {
 		log.Printf("❌ 查询学生失败: %v", err)
 		return
 	}
@@ -65,21 +61,10 @@ func refreshStudentCookies() {
 		}()
 	}
 	interval := time.Hour / time.Duration(len(students))
-dailyLoop:
 	for i, stu := range students {
-		select {
-		case <-recoveryRequested:
-			break dailyLoop
-		case jobs <- stu:
-		}
+		jobs <- stu
 		if i < len(students)-1 {
-			timer := time.NewTimer(interval)
-			select {
-			case <-recoveryRequested:
-				timer.Stop()
-				break dailyLoop
-			case <-timer.C:
-			}
+			time.Sleep(interval)
 		}
 	}
 	close(jobs)
@@ -105,11 +90,34 @@ func refreshStudentSession(stu database.Student, force bool) string {
 	}
 	now := time.Now()
 	dayStart := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
+	if !current.LastLogin.Before(dayStart) {
+		return "skipped"
+	}
+	if force && !eligibleForCookieRecovery(current, dayStart) {
+		return "skipped"
+	}
 	if !force && current.AuthLastFailureAt != nil && !current.AuthLastFailureAt.Before(dayStart) {
 		return "skipped"
 	}
+	if !force && current.CookieRefreshFailedAt != nil && !current.CookieRefreshFailedAt.Before(dayStart) {
+		return "skipped"
+	}
+	if err := student.EnsureStudentNotBanned(current.StuID); err != nil {
+		return "skipped"
+	}
+	var bound int64
+	if err := database.DB.Model(&database.UserStudent{}).Where("stu_id = ?", current.StuID).Count(&bound).Error; err != nil {
+		return "failed"
+	}
+	if bound == 0 {
+		return "skipped"
+	}
 	stu = current
-	cookies, err := student.LoginWithoutBind(stu.StuID, stu.Password)
+	login := student.LoginWithoutBind
+	if force {
+		login = student.LoginWithoutBindOnce
+	}
+	cookies, err := login(stu.StuID, stu.Password)
 
 	// ===== 登录失败或 cookies 为空 =====
 	if err != nil || cookies == nil || len(cookies) == 0 {
@@ -118,6 +126,12 @@ func refreshStudentSession(stu database.Student, force bool) string {
 			failureMessage = err.Error()
 		}
 		log.Printf("⚠️ 登录失败: 学号=%s，错误=%s", stu.StuID, failureMessage)
+		failedAt := time.Now()
+		if result := database.DB.Model(&database.Student{}).
+			Where("stu_id = ? AND last_login <= ? AND password = ?", stu.StuID, stu.LastLogin, stu.Password).
+			Update("cookie_refresh_failed_at", failedAt); result.Error != nil {
+			log.Printf("记录 Cookie 刷新失败时间失败: %v", result.Error)
+		}
 
 		// 网络、验证码或 AI 暂时故障不标成密码失效；仅凭证类失败累计失效时长。
 		if isStudentCredentialFailure(failureMessage) {
@@ -144,7 +158,8 @@ func refreshStudentSession(stu database.Student, force bool) string {
 		Where("stu_id = ? AND last_login <= ? AND auth_status <> ?", stu.StuID, stu.LastLogin, "locked").
 		Updates(map[string]interface{}{
 			"cookies": stu.Cookies, "last_login": time.Now(), "auth_status": "valid",
-			"auth_failed_at": nil, "auth_error": "", "auth_notice_sent_at": nil,
+			"cookie_refresh_failed_at": nil,
+			"auth_failed_at":           nil, "auth_error": "", "auth_notice_sent_at": nil,
 			"auth_failure_days": 0, "auth_last_failure_at": nil, "auth_notice_count": 0,
 		})
 	if result.Error != nil {

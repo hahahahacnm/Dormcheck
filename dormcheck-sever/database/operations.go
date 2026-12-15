@@ -45,6 +45,7 @@ func SaveStudentOrUpdate(student *Student) error {
 		current.Password = student.Password
 		current.Cookies = student.Cookies
 		current.LastLogin = time.Now()
+		current.CookieRefreshFailedAt = nil
 		current.Name = student.Name
 		current.AuthStatus = "valid"
 		current.AuthFailedAt = nil
