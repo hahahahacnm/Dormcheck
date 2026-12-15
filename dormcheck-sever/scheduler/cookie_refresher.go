@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"golang.org/x/sync/singleflight"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -21,6 +22,7 @@ func StartCookieRefresher() {
 }
 
 var refreshMu sync.Mutex
+var studentRefreshGroup singleflight.Group
 
 func refreshStudentCookies() {
 	if !refreshMu.TryLock() {
@@ -71,11 +73,25 @@ func refreshStudentCookies() {
 }
 
 func refreshOneStudent(stu database.Student) {
+	// The daily refresher and the activity auditor can encounter the same
+	// expired session concurrently. Share that login rather than submitting twice.
+	_, _, _ = studentRefreshGroup.Do(stu.StuID, func() (interface{}, error) {
+		refreshStudentSession(stu)
+		return nil, nil
+	})
+}
+
+func refreshStudentSession(stu database.Student) {
 	var current database.Student
 	if err := database.DB.First(&current, "stu_id = ?", stu.StuID).Error; err != nil {
 		return
 	}
 	if current.AuthStatus == "locked" || current.LastLogin.After(stu.LastLogin) {
+		return
+	}
+	now := time.Now()
+	dayStart := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
+	if current.AuthLastFailureAt != nil && !current.AuthLastFailureAt.Before(dayStart) {
 		return
 	}
 	stu = current

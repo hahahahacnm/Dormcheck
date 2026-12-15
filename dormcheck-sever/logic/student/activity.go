@@ -17,13 +17,16 @@ func GetStudentActivityList(stuID string) ([]schoollogin.Activity, error) {
 
 	cookies, err := utils.DeserializeCookies(student.Cookies)
 	if err != nil {
-		return nil, fmt.Errorf("cookie 解析失败: %v", err)
+		return nil, fmt.Errorf("cookie 解析失败: %w", err)
+	}
+	if len(cookies) == 0 {
+		return nil, schoollogin.ErrSessionExpired
 	}
 
 	// 发起请求
 	activities, err := schoollogin.GetActivityList(cookies)
 	if err != nil {
-		return nil, fmt.Errorf("获取活动失败: %v", err)
+		return nil, fmt.Errorf("获取活动失败: %w", err)
 	}
 
 	return activities, nil

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 )
 
 // Activity 结构体定义示例
@@ -50,22 +51,28 @@ func GetActivityList(cookies []*http.Cookie) ([]Activity, error) {
 	}
 	body, err := readPlatformResponse(resp)
 	if err != nil {
-		return nil, fmt.Errorf("读取响应失败: %v", err)
+		return nil, fmt.Errorf("读取响应失败: %w", err)
 	}
+	return parseActivityList(body)
+}
 
-	// 假设响应是 JSON 格式，里面有 data 字段是活动列表
+func parseActivityList(body []byte) ([]Activity, error) {
+	if !json.Valid(body) {
+		return nil, fmt.Errorf("活动接口返回非 JSON 内容，可能是登录页面或上游服务异常")
+	}
 	var respData struct {
 		Data json.RawMessage `json:"data"`
 		Code int             `json:"code"`
 		Msg  string          `json:"msg"`
 	}
 
-	err = json.Unmarshal(body, &respData)
+	err := json.Unmarshal(body, &respData)
 	if err != nil {
 		return nil, fmt.Errorf("解析活动列表失败: %v", err)
 	}
 
-	if len(respData.Data) == 0 || string(respData.Data) == "null" {
+	data := strings.TrimSpace(string(respData.Data))
+	if data == "" || data == "null" {
 		return nil, fmt.Errorf("活动接口未返回有效列表（code=%d，msg=%s）", respData.Code, respData.Msg)
 	}
 	var activities []Activity

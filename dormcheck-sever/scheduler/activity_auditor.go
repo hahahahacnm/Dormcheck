@@ -2,8 +2,11 @@ package scheduler
 
 import (
 	"dormcheck/database"
+	"dormcheck/external/schoollogin"
 	"dormcheck/logic/student"
 	"dormcheck/utils"
+	"errors"
+	"fmt"
 	"log"
 	"sort"
 	"strconv"
@@ -82,6 +85,26 @@ func auditActivities(ready chan<- struct{}) {
 		studentIDs = append(studentIDs, stuID)
 	}
 	sort.Strings(studentIDs)
+	var candidates []database.Student
+	if len(studentIDs) > 0 {
+		if err := database.DB.Select("stu_id", "last_login", "auth_status").
+			Where("stu_id IN ?", studentIDs).Find(&candidates).Error; err != nil {
+			log.Printf("查询活动巡检账号状态失败，保留现有任务: %v", err)
+			return
+		}
+	}
+	candidateByID := make(map[string]database.Student, len(candidates))
+	for _, candidate := range candidates {
+		candidateByID[candidate.StuID] = candidate
+	}
+	sessionFailures, otherFailures, skippedStudents := 0, 0, 0
+	for _, stuID := range studentIDs {
+		candidate, exists := candidateByID[stuID]
+		if !exists || candidate.AuthStatus == "locked" {
+			queried[stuID] = true
+			skippedStudents++
+		}
+	}
 	for len(resolved) < len(tasksByActivity) {
 		selectedStudent := ""
 		selectedCoverage := 0
@@ -95,7 +118,8 @@ func auditActivities(ready chan<- struct{}) {
 					coverage++
 				}
 			}
-			if coverage > selectedCoverage {
+			if coverage > selectedCoverage || (coverage > 0 && coverage == selectedCoverage &&
+				candidateByID[stuID].LastLogin.After(candidateByID[selectedStudent].LastLogin)) {
 				selectedStudent, selectedCoverage = stuID, coverage
 			}
 		}
@@ -103,8 +127,13 @@ func auditActivities(ready chan<- struct{}) {
 			break
 		}
 		queried[selectedStudent] = true
-		activities, err := student.GetStudentActivityList(selectedStudent)
+		activities, err := getAuditActivityList(selectedStudent)
 		if err != nil {
+			if errors.Is(err, schoollogin.ErrSessionExpired) {
+				sessionFailures++
+			} else {
+				otherFailures++
+			}
 			log.Printf("活动审计暂时跳过学号 %s（活动接口不可用）: %v", selectedStudent, err)
 			continue
 		}
@@ -126,6 +155,8 @@ func auditActivities(ready chan<- struct{}) {
 			}
 		}
 	}
+	log.Printf("活动巡检查询汇总: activities=%d resolved=%d successful_lists=%d expired_sessions=%d other_errors=%d skipped_accounts=%d",
+		len(tasksByActivity), len(resolved), querySuccesses, sessionFailures, otherFailures, skippedStudents)
 	for activityID, candidateStudents := range studentsByActivity {
 		if _, found := resolved[activityID]; found {
 			continue
@@ -202,18 +233,42 @@ func auditActivities(ready chan<- struct{}) {
 			log.Printf("活动状态异常邮件发送失败: UserEmail=%s activity=%s: %v", notice.Email, notice.ActivityID, err)
 		}
 	}
-	if len(tasksByActivity) > 0 && (querySuccesses == 0 || len(studentHasConclusiveList) == 0) {
+	// A successful empty array is an available interface, not a session outage.
+	// It remains inconclusive for deletion, since the upstream may filter lists.
+	if len(tasksByActivity) > 0 && querySuccesses == 0 && sessionFailures+otherFailures > 0 {
+		issue := fmt.Sprintf("活动列表查询全部失败：会话失效 %d 个，网络或接口异常 %d 个，锁定或缺失账号 %d 个。未确认消失的活动不会因此删除；任务继续接受已有活动时段和账号状态检查。请查看服务器日志中的“活动审计暂时跳过”记录。", sessionFailures, otherFailures, skippedStudents)
 		var emails []string
 		if err := database.DB.Model(&database.User{}).Where("role IN ?", []int{database.RoleAdmin, database.RoleSuperAdmin}).Pluck("email", &emails).Error; err != nil {
 			log.Printf("查询平台巡检通知管理员失败: %v", err)
 		} else {
 			for _, email := range emails {
-				if err := utils.SendSystemAlertEmail(email, "未能取得任何可信的活动列表；系统保留现有任务并继续按已记录的时段调度，请检查上游平台或登录状态。", time.Now()); err != nil {
+				if err := utils.SendSystemAlertEmail(email, issue, time.Now()); err != nil {
 					log.Printf("发送平台巡检异常提醒失败: %v", err)
 				}
 			}
 		}
 	}
+}
+
+func getAuditActivityList(stuID string) ([]schoollogin.Activity, error) {
+	activities, err := student.GetStudentActivityList(stuID)
+	if !errors.Is(err, schoollogin.ErrSessionExpired) {
+		return activities, err
+	}
+	current, loadErr := database.GetStudentByStuID(stuID)
+	if loadErr != nil {
+		return nil, fmt.Errorf("读取待刷新活动查询账号失败: %w", loadErr)
+	}
+	refreshOneStudent(*current)
+	updated, loadErr := database.GetStudentByStuID(stuID)
+	if loadErr != nil {
+		return nil, fmt.Errorf("读取活动查询账号刷新结果失败: %w", loadErr)
+	}
+	if updated.AuthStatus == "locked" || updated.Cookies == current.Cookies {
+		return nil, err
+	}
+	// Retry only once after a real cookie update. Never bypass the account lock.
+	return student.GetStudentActivityList(stuID)
 }
 
 type schoolActivity struct {
