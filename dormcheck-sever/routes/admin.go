@@ -8,6 +8,7 @@ import (
 	"dormcheck/logic/student"
 	"dormcheck/logic/user"
 	"dormcheck/middleware"
+	"dormcheck/scheduler"
 	"errors"
 
 	"github.com/gofiber/fiber/v2"
@@ -16,6 +17,22 @@ import (
 func RegisterAdminRoutes(app *fiber.App) {
 	admin := app.Group("/admin", middleware.JwtAuth, middleware.UserNotBanned, middleware.AdminAuth)
 	settingsAdmin := app.Group("/admin/settings", middleware.JwtAuth, middleware.UserNotBanned, middleware.SuperAdminAuth)
+
+	admin.Get("/recovery", func(c *fiber.Ctx) error {
+		c.Set(fiber.HeaderCacheControl, "no-store")
+		return c.JSON(scheduler.GetRecoveryStatus())
+	})
+	admin.Post("/recovery", func(c *fiber.Ctx) error {
+		actorID, ok := c.Locals("userID").(int)
+		if !ok {
+			return c.SendStatus(fiber.StatusUnauthorized)
+		}
+		status, err := scheduler.StartManualRecovery(actorID)
+		if err != nil {
+			return c.Status(fiber.StatusConflict).JSON(fiber.Map{"error": err.Error(), "status": status})
+		}
+		return c.Status(fiber.StatusAccepted).JSON(status)
+	})
 
 	settingsAdmin.Get("/", func(c *fiber.Ctx) error {
 		c.Set(fiber.HeaderCacheControl, "no-store")

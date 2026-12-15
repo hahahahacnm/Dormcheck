@@ -1,5 +1,25 @@
 import instance from './index'
 
+export interface RecoveryStatus {
+  running: boolean
+  stage: string
+  total: number
+  success: number
+  failed: number
+  skipped: number
+  message: string
+  started_at: string
+  finished_at: string | null
+}
+
+export async function getRecoveryStatus(): Promise<RecoveryStatus> {
+  return (await instance.get('/admin/recovery')).data
+}
+
+export async function startRecovery(): Promise<RecoveryStatus> {
+  return (await instance.post('/admin/recovery')).data
+}
+
 export interface AdminUser {
   id: number
   username: string

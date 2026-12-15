@@ -18,6 +18,7 @@
     </div>
 
     <template v-else>
+      <AdminRecoveryPanel @completed="loadStudents" />
       <div v-if="errorMessage" class="rounded-xl border border-rose-100 bg-rose-50 px-4 py-3 text-sm text-rose-700">{{ errorMessage }}</div>
       <section class="space-y-4 rounded-2xl border border-blue-100 bg-white p-5 shadow-sm sm:p-6">
         <div class="flex flex-wrap items-end justify-between gap-3">
@@ -176,6 +177,7 @@
 import { onMounted, ref } from 'vue'
 import { Ban } from 'lucide-vue-next'
 import PaginationControls from '../components/PaginationControls.vue'
+import AdminRecoveryPanel from '../components/AdminRecoveryPanel.vue'
 import { getCurrentUser } from '../api/auth'
 import {
   banAdminUser, banStudentAccount, getAdminStudents, getAdminUsers,

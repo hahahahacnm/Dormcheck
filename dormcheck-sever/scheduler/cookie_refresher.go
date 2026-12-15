@@ -22,9 +22,13 @@ func StartCookieRefresher() {
 }
 
 var refreshMu sync.Mutex
+var recoveryRequested = make(chan struct{}, 1)
 var studentRefreshGroup singleflight.Group
 
 func refreshStudentCookies() {
+	if GetRecoveryStatus().Running {
+		return
+	}
 	if !refreshMu.TryLock() {
 		return
 	}
@@ -61,10 +65,21 @@ func refreshStudentCookies() {
 		}()
 	}
 	interval := time.Hour / time.Duration(len(students))
+dailyLoop:
 	for i, stu := range students {
-		jobs <- stu
+		select {
+		case <-recoveryRequested:
+			break dailyLoop
+		case jobs <- stu:
+		}
 		if i < len(students)-1 {
-			time.Sleep(interval)
+			timer := time.NewTimer(interval)
+			select {
+			case <-recoveryRequested:
+				timer.Stop()
+				break dailyLoop
+			case <-timer.C:
+			}
 		}
 	}
 	close(jobs)
@@ -76,23 +91,22 @@ func refreshOneStudent(stu database.Student) {
 	// The daily refresher and the activity auditor can encounter the same
 	// expired session concurrently. Share that login rather than submitting twice.
 	_, _, _ = studentRefreshGroup.Do(stu.StuID, func() (interface{}, error) {
-		refreshStudentSession(stu)
-		return nil, nil
+		return refreshStudentSession(stu, false), nil
 	})
 }
 
-func refreshStudentSession(stu database.Student) {
+func refreshStudentSession(stu database.Student, force bool) string {
 	var current database.Student
 	if err := database.DB.First(&current, "stu_id = ?", stu.StuID).Error; err != nil {
-		return
+		return "skipped"
 	}
 	if current.AuthStatus == "locked" || current.LastLogin.After(stu.LastLogin) {
-		return
+		return "skipped"
 	}
 	now := time.Now()
 	dayStart := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
-	if current.AuthLastFailureAt != nil && !current.AuthLastFailureAt.Before(dayStart) {
-		return
+	if !force && current.AuthLastFailureAt != nil && !current.AuthLastFailureAt.Before(dayStart) {
+		return "skipped"
 	}
 	stu = current
 	cookies, err := student.LoginWithoutBind(stu.StuID, stu.Password)
@@ -117,7 +131,7 @@ func refreshStudentSession(stu database.Student) {
 		}
 
 		// 登录失败 → 不更新 cookies，保留旧值
-		return
+		return "failed"
 	}
 
 	// ===== 登录成功才更新 cookies =====
@@ -135,13 +149,15 @@ func refreshStudentSession(stu database.Student) {
 		})
 	if result.Error != nil {
 		log.Printf("❌ 保存失败: 学号=%s, 错误=%v", stu.StuID, result.Error)
+		return "failed"
 	} else if result.RowsAffected > 0 {
 		log.Printf("✅ 学号 %s cookies 已更新", stu.StuID)
 		restoreTasksAfterStudentReverification(stu.StuID)
+		return "success"
 	} else {
 		log.Printf("跳过过期的 cookies 刷新结果: 学号=%s", stu.StuID)
 	}
-
+	return "skipped"
 }
 
 func isStudentCredentialFailure(message string) bool {
