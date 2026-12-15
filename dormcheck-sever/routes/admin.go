@@ -264,6 +264,17 @@ func RegisterAdminRoutes(app *fiber.App) {
 		return c.JSON(fiber.Map{"tasks": tasks, "total": total, "page": page, "page_size": pageSize})
 	})
 
+	admin.Get("/students/:stu_id/activities", func(c *fiber.Ctx) error {
+		if err := student.EnsureStudentNotBanned(c.Params("stu_id")); err != nil {
+			return c.Status(403).JSON(fiber.Map{"error": err.Error()})
+		}
+		activities, err := student.GetStudentActivityList(c.Params("stu_id"))
+		if err != nil {
+			return c.Status(400).JSON(fiber.Map{"error": "读取活动失败，请检查学生登录状态"})
+		}
+		return c.JSON(fiber.Map{"success": true, "data": activities})
+	})
+
 	admin.Get("/tasks/:activity_id", func(c *fiber.Ctx) error {
 		tasks, err := student.GetAdminTasksByActivity(c.Params("activity_id"))
 		if err != nil {
@@ -278,6 +289,7 @@ func RegisterAdminRoutes(app *fiber.App) {
 			return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "任务 ID 无效"})
 		}
 		var body struct {
+			ActivityID  string  `json:"activity_id"`
 			Address     string  `json:"address"`
 			Longitude   float64 `json:"longitude"`
 			Latitude    float64 `json:"latitude"`
@@ -290,6 +302,18 @@ func RegisterAdminRoutes(app *fiber.App) {
 		var task database.Task
 		if err := database.DB.First(&task, uint(taskID)).Error; err != nil {
 			return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "任务不存在"})
+		}
+		if body.ActivityID != "" && body.ActivityID != task.ActivityID {
+			updates := task
+			if err := loadReplacementActivity(&updates, body.ActivityID); err != nil {
+				return c.Status(400).JSON(fiber.Map{"error": err.Error()})
+			}
+			updates.Address, updates.Longitude, updates.Latitude, updates.NotifyEmail = body.Address, body.Longitude, body.Latitude, body.NotifyEmail
+			updated, err := student.UpdateTaskWithAccess(task.ID, c.Locals("userID").(int), &updates, true)
+			if err != nil {
+				return c.Status(400).JSON(fiber.Map{"error": err.Error()})
+			}
+			return c.JSON(fiber.Map{"message": "任务修改成功", "task": updated})
 		}
 		result := database.DB.Model(&database.Task{}).Where("id = ? AND running_at IS NULL", task.ID).
 			Updates(map[string]interface{}{"address": body.Address, "longitude": body.Longitude, "latitude": body.Latitude, "notify_email": body.NotifyEmail})

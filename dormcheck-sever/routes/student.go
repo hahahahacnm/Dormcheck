@@ -412,8 +412,8 @@ func RegisterStudentRoutes(app *fiber.App) {
 		if !bound {
 			return utils.RespondJSON(c, 403, false, "无权操作此任务", nil)
 		}
-		if data.StuID != existing.StuID || data.ActivityID != existing.ActivityID {
-			return utils.RespondJSON(c, 400, false, "不能将共享任务转移到其他学生或活动", nil)
+		if data.StuID != existing.StuID {
+			return utils.RespondJSON(c, 400, false, "不能将共享任务转移到其他学生", nil)
 		}
 
 		activities, err := student.GetStudentActivityList(data.StuID)
@@ -451,6 +451,13 @@ func RegisterStudentRoutes(app *fiber.App) {
 		data.SignTime = automaticSignTime(data.ActivityTimeRange)
 		if data.SignTime == "" {
 			return utils.RespondJSON(c, 400, false, "活动未返回有效的开始时间，无法自动安排任务", nil)
+		}
+
+		if data.ActivityID != existing.ActivityID {
+			replacement := existing
+			if err := loadReplacementActivityFromList(&replacement, data.ActivityID, activities); err != nil {
+				return utils.RespondJSON(c, 400, false, err.Error(), nil)
+			}
 		}
 
 		updated, err := student.UpdateTask(data.TaskID, userID, &database.Task{

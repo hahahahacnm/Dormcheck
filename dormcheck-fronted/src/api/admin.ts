@@ -154,10 +154,14 @@ export async function toggleAdminTask(taskId: number, enabled: boolean) {
 }
 
 export async function updateAdminTask(taskId: number, data: {
-  address: string; longitude: number; latitude: number; notify_email?: string
+  address: string; longitude: number; latitude: number; notify_email?: string; activity_id?: string
 }) {
   const response = await instance.put<{ message: string; task: AdminTask }>(`/admin/tasks/${taskId}`, data)
   return response.data
+}
+
+export async function getAdminStudentActivities(stuId: string) {
+  return (await instance.get(`/admin/students/${encodeURIComponent(stuId)}/activities`)).data
 }
 
 export async function deleteAdminTask(taskId: number) {

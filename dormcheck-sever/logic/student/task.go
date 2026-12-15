@@ -70,24 +70,47 @@ func SaveTask(userID int, task *database.Task) error {
 }
 
 func UpdateTask(taskID uint, userID int, updates *database.Task) (*database.Task, error) {
+	return UpdateTaskWithAccess(taskID, userID, updates, false)
+}
+
+func UpdateTaskWithAccess(taskID uint, userID int, updates *database.Task, admin bool) (*database.Task, error) {
+	var task *database.Task
+	err := database.DB.Transaction(func(tx *gorm.DB) error {
+		var err error
+		task, err = updateTaskTx(tx, taskID, userID, updates, admin)
+		return err
+	})
+	return task, err
+}
+
+func updateTaskTx(tx *gorm.DB, taskID uint, userID int, updates *database.Task, admin bool) (*database.Task, error) {
 	var existing database.Task
-	if err := database.DB.First(&existing, taskID).Error; err != nil {
+	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&existing, taskID).Error; err != nil {
 		return nil, err
 	}
-	if err := EnsureStudentNotBanned(existing.StuID); err != nil {
+	if existing.RunningAt != nil {
+		return nil, ErrTaskAlreadyRunning
+	}
+	var account database.Student
+	if err := tx.First(&account, "stu_id = ?", existing.StuID).Error; err != nil {
+		return nil, err
+	}
+	if ban, err := database.GetActiveStudentBan(tx, existing.StuID, time.Now()); err == nil {
+		return nil, errors.New(database.StudentBanMessage(*ban))
+	} else if !errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, err
 	}
 
 	var bindCount int64
-	if err := database.DB.Model(&database.UserStudent{}).Where("user_id = ? AND stu_id = ?", userID, existing.StuID).Count(&bindCount).Error; err != nil {
+	if err := tx.Model(&database.UserStudent{}).Where("user_id = ? AND stu_id = ?", userID, existing.StuID).Count(&bindCount).Error; err != nil {
 		return nil, err
 	}
-	if bindCount == 0 {
+	if bindCount == 0 && !admin {
 		return nil, errors.New("permission denied")
 	}
 
-	if updates.StuID != existing.StuID || updates.ActivityID != existing.ActivityID {
-		return nil, errors.New("不能将共享任务转移到其他学生或活动")
+	if updates.StuID != existing.StuID {
+		return nil, errors.New("不能将共享任务转移到其他学生")
 	}
 	changes := map[string]interface{}{
 		"address": updates.Address, "longitude": updates.Longitude, "latitude": updates.Latitude,
@@ -100,12 +123,36 @@ func UpdateTask(taskID uint, userID int, updates *database.Task) (*database.Task
 	if updates.Name != "" {
 		changes["name"] = updates.Name
 	}
-	result := database.DB.Model(&database.Task{}).Where("id = ? AND running_at IS NULL AND stu_id IN (SELECT stu_id FROM user_students WHERE user_id = ?)", taskID, userID).Updates(changes)
+	if updates.ActivityID != existing.ActivityID {
+		if account.AuthStatus == "locked" {
+			return nil, errors.New("学生账号已锁定，请更新密码并重新验证绑定")
+		}
+		var duplicates int64
+		if err := tx.Model(&database.Task{}).Where("stu_id = ? AND activity_id = ?", existing.StuID, updates.ActivityID).Count(&duplicates).Error; err != nil {
+			return nil, err
+		}
+		if duplicates > 0 {
+			return nil, errors.New("该学生已有所选活动的任务，请修改已有任务")
+		}
+		changes["activity_id"] = updates.ActivityID
+		changes["exec_status"], changes["retry_count"], changes["last_error"] = "pending", 0, ""
+		changes["executed_at"] = time.Time{}
+		changes["last_manual_at"], changes["last_manual_status"], changes["last_manual_error"] = nil, "", ""
+		changes["activity_state"], changes["activity_issue"] = "normal", ""
+		changes["activity_checked_at"] = time.Now()
+		changes["activity_auto_paused"], changes["activity_override"] = false, false
+		changes["enabled"] = existing.Enabled || existing.ActivityAutoPaused
+	}
+	query := tx.Model(&database.Task{}).Where("id = ? AND running_at IS NULL AND activity_id = ?", taskID, existing.ActivityID)
+	if !admin {
+		query = query.Where("stu_id IN (SELECT stu_id FROM user_students WHERE user_id = ?)", userID)
+	}
+	result := query.Updates(changes)
 	if result.Error != nil {
 		return nil, result.Error
 	}
 	if result.RowsAffected == 0 {
 		return nil, ErrTaskAlreadyRunning
 	}
-	return &existing, database.DB.First(&existing, taskID).Error
+	return &existing, tx.First(&existing, taskID).Error
 }

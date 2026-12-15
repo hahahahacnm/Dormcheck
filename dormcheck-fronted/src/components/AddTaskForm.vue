@@ -4,7 +4,7 @@
       <header class="flex items-center justify-between border-b border-blue-100 bg-white px-4 py-4 sm:px-6">
         <div>
           <h2 id="modal-title" class="text-lg font-semibold text-slate-900 sm:text-xl">{{ formTitle }}</h2>
-          <p class="mt-1 text-sm text-slate-500">{{ editTask ? '查看运行信息并修改签到地点或通知邮箱。修改会同步给绑定用户，不会重置今日执行结果和自动重试次数。' : '同一学生的同一活动共用一条任务记录。' }}</p>
+          <p class="mt-1 text-sm text-slate-500">{{ editTask ? '查看运行信息并修改活动、签到地点或通知邮箱。修改会同步给绑定用户，更换活动会清空旧活动执行结果和重试次数，按新活动重新安排；仅修改地点或邮箱则保留执行记录。' : '同一学生的同一活动共用一条任务记录。' }}</p>
         </div>
         <button
           @click="$emit('close')"
@@ -87,17 +87,15 @@
                 id="activity_id"
                 v-model="form.activity_id"
                 class="w-full rounded-md border border-slate-300 px-3 py-2 text-sm outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
-                :disabled="!form.stu_id || loadingActivities || !!editTask"
+                :disabled="!form.stu_id || loadingActivities || loading"
                 required
               >
-                <option v-if="editTask" :value="form.activity_id">
-                  {{ editTask.ActivityName || `活动 ${form.activity_id}` }}（ID {{ form.activity_id }}）
-                </option>
-                <option v-else value="" disabled>{{ loadingActivities ? '活动加载中...' : '请选择活动' }}</option>
+                <option value="" disabled>{{ loadingActivities ? '活动加载中...' : '请选择活动' }}</option>
                 <option v-for="act in activityList" :key="act.id" :value="act.id">
-                  {{ act.name }}
+                  {{ act.name }}（ID {{ act.id }}）
                 </option>
               </select>
+              <p v-if="editTask" class="mt-2 text-xs leading-5 text-slate-500">可更换为该学生的其他活动。更换后按新活动重新安排执行，所有绑定用户同步生效。</p>
             </div>
           </div>
 
@@ -141,7 +139,7 @@
 import { computed, ref, reactive, onMounted } from 'vue'
 import { ArrowLeft } from 'lucide-vue-next'
 import { student, type Activity } from '../api/student'
-import { updateAdminTask } from '../api/admin'
+import { getAdminStudentActivities, updateAdminTask } from '../api/admin'
 import { useUser } from '../composables/useUser'
 import { useToast } from '../composables/useToast'
 import MapContainer from './MapContainer.vue'
@@ -223,11 +221,14 @@ const initialLocation = computed(() => ({
 }))
 
 onMounted(async () => {
+  if (props.editTask) {
+    activityList.value = [{ id: props.editTask.ActivityID, name: props.editTask.ActivityName }]
+  }
   await fetchStudentList()
   if (props.editTask && !studentList.value.some(item => item.stuId === props.editTask?.StuID)) {
     studentList.value.unshift({ stuId: props.editTask.StuID, name: props.editTask.Name || props.editTask.StuID })
   }
-  if (form.stu_id && !(props.adminMode && props.editTask)) {
+  if (form.stu_id) {
     await onStudentChange(form.stu_id, false)
   }
 })
@@ -249,12 +250,16 @@ async function onStudentChange(stu_id: string, resetActivity = false) {
   }
   loadingActivities.value = true
   try {
-    const res = await student.getActivities(token.value, stu_id)
+    const res = props.adminMode && props.editTask
+      ? await getAdminStudentActivities(stu_id)
+      : await student.getActivities(token.value, stu_id)
     if (res.success) {
       activityList.value = res.data || []
       if (props.editTask && form.activity_id && !activityList.value.some(a => String(a.id) === String(form.activity_id))) {
         activityList.value.unshift({ id: form.activity_id, name: props.editTask.ActivityName })
       }
+    } else {
+      show(res.message || '获取活动失败，请检查学生登录状态', 'error')
     }
   } catch {
     show('获取活动失败', 'error')
@@ -307,6 +312,7 @@ const selectedActivity = activityList.value.find(a => String(a.id) === String(fo
     const res = props.editTask
       ? props.adminMode
         ? await updateAdminTask(props.editTask.ID, {
+            activity_id: String(form.activity_id),
             address: form.address,
             longitude: form.longitude,
             latitude: form.latitude,
@@ -323,7 +329,7 @@ const selectedActivity = activityList.value.find(a => String(a.id) === String(fo
       show(res.message || '任务保存失败', 'error')
     }
   } catch (e: any) {
-    show(e.message || '任务保存失败', 'error')
+    show(e.response?.data?.error || e.response?.data?.message || e.message || '任务保存失败', 'error')
   } finally {
     loading.value = false
   }
