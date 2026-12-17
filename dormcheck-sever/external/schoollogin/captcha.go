@@ -25,6 +25,7 @@ func GetValidateCodeBase64() (base64Img string, cookies []*http.Cookie, err erro
 	}
 
 	client := &http.Client{
+		Transport:     platformTraffic,
 		Jar:           jar,
 		Timeout:       time.Duration(config.GetInt("school_captcha_timeout_seconds", 10)) * time.Second,
 		CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse },
@@ -32,13 +33,13 @@ func GetValidateCodeBase64() (base64Img string, cookies []*http.Cookie, err erro
 	// The captcha endpoint is HTTPS and establishes the cookies consumed by Login.
 	resp, err := client.Get(url)
 	if err != nil {
-		return "", nil, fmt.Errorf("请求验证码失败: %w", err)
+		return "", nil, fmt.Errorf("%w: 请求验证码失败: %v", ErrPlatformTemporary, err)
 	}
 	defer resp.Body.Close()
 
 	imgBytes, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return "", nil, fmt.Errorf("读取验证码图片失败: %w", err)
+		return "", nil, fmt.Errorf("%w: 读取验证码图片失败: %v", ErrPlatformTemporary, err)
 	}
 
 	// 带前缀的 base64 字符串，方便直接用作 img src

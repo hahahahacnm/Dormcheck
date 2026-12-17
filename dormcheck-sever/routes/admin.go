@@ -268,7 +268,7 @@ func RegisterAdminRoutes(app *fiber.App) {
 		if err := student.EnsureStudentNotBanned(c.Params("stu_id")); err != nil {
 			return c.Status(403).JSON(fiber.Map{"error": err.Error()})
 		}
-		activities, err := student.GetStudentActivityList(c.Params("stu_id"))
+		activities, err := student.GetStudentActivityListWithSessionRecovery(c.Params("stu_id"))
 		if err != nil {
 			return c.Status(400).JSON(fiber.Map{"error": "读取活动失败，请检查学生登录状态"})
 		}

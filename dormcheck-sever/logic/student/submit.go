@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"math/rand/v2"
 	"net/http"
 	"net/url"
 	"strings"
@@ -92,7 +93,7 @@ func submitWithSessionRecovery(stuID string, cookies []*http.Cookie, cookieStrin
 		}
 		if result.err != nil {
 			if result.retryable && retries < len(signRetryDelays) {
-				delay := signRetryDelays[retries]
+				delay := signRetryDelays[retries] + time.Duration(rand.Int64N(int64(time.Second)))
 				retries++
 				log.Printf("🔁 学号 %s 签到请求暂时失败（第 %d 次重试，%s 后）: %v", stuID, retries, delay, result.err)
 				wait(delay)
@@ -262,6 +263,11 @@ func executeSignTask(task *database.Task, manual bool) error {
 }
 
 func postSignin(task *database.Task, cookies []*http.Cookie) signSubmitResult {
+	// Recheck before each actual network attempt, including after slow login
+	// recovery or backoff. Never submit a queued/retried request after closing.
+	if !IsTaskWithinExecutionWindow(*task, time.Now()) {
+		return signSubmitResult{err: ErrManualRunOutsideWindow}
+	}
 	form := url.Values{
 		"ActivityId":     {task.ActivityID},
 		"ReasonText":     {""},

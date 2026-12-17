@@ -17,13 +17,10 @@
       <section class="setting-card">
         <div class="section-heading">
           <h2>任务调度</h2>
-          <p>平台按活动最新开始时间重新安排任务（开始后约 5 分钟），调度器每分钟检查到期任务。登录状态刷新和活动信息查询每天按设定时间运行。</p>
+          <p>任务执行前 5～15 分钟分散检查会话，执行时保留恢复兜底。无任务账号不主动维护；活动信息按设定时间同步。</p>
         </div>
         <div class="grid gap-4 sm:grid-cols-2">
-          <label class="field">每日刷新学生登录状态
-            <input v-model="values.cookie_refresh_time" type="time" required />
-          </label>
-          <label class="field">学生登录状态刷新并发数
+          <label class="field">人工恢复会话并发上限
             <input v-model="values.cookie_refresh_concurrency" type="number" min="1" max="20" required />
           </label>
           <label class="field">每日查询并同步活动
@@ -32,7 +29,7 @@
           <label class="field">失败后最多重试次数
             <input v-model="values.task_max_retries" type="number" min="0" max="20" required />
           </label>
-          <label class="field">每批最大并发任务数
+          <label class="field">自动任务同时执行上限
             <input v-model="values.task_batch_size" type="number" min="1" max="100" required />
           </label>
         </div>

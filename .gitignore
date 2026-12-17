@@ -52,3 +52,10 @@ Thumbs.db
 .migration-private/
 *.sql
 scripts/数据库迁移后检查说明.md
+dormcheck-sever/external/schoollogin/traffic_test.go
+dormcheck-sever/logic/student/session_health_test.go
+dormcheck-sever/logic/student/submit_recovery_test.go
+dormcheck-sever/logic/student/submit_recovery_test.go
+dormcheck-sever/scheduler/sign_worker_test.go
+dormcheck-sever/scheduler/session_preheater_test.go
+dormcheck-sever/logic/student/submit_recovery_test.go

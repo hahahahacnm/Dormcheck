@@ -2,6 +2,7 @@ package student
 
 import (
 	"dormcheck/database"
+	"dormcheck/external/schoollogin"
 	"dormcheck/utils"
 	"errors"
 	"fmt"
@@ -55,6 +56,35 @@ func LockStudentSession(stuID string) func() {
 // task batch do not create a burst against the upstream platform.
 var onDemandLoginSlots = make(chan struct{}, 4)
 
+var sessionLoginHealth struct {
+	sync.Mutex
+	failures int
+	until    time.Time
+}
+
+func checkSessionLoginHealth(now time.Time) error {
+	sessionLoginHealth.Lock()
+	defer sessionLoginHealth.Unlock()
+	if now.Before(sessionLoginHealth.until) {
+		return fmt.Errorf("%w，请稍后再试", schoollogin.ErrPlatformTemporary)
+	}
+	return nil
+}
+
+func recordSessionLoginHealth(err error, now time.Time) {
+	sessionLoginHealth.Lock()
+	defer sessionLoginHealth.Unlock()
+	if errors.Is(err, schoollogin.ErrPlatformTemporary) {
+		sessionLoginHealth.failures++
+		if sessionLoginHealth.failures >= 2 {
+			sessionLoginHealth.until = now.Add(2 * time.Minute)
+		}
+	} else if err == nil {
+		sessionLoginHealth.failures = 0
+		sessionLoginHealth.until = time.Time{}
+	}
+}
+
 func acquireOnDemandLoginSlot() func() {
 	onDemandLoginSlots <- struct{}{}
 	return func() { <-onDemandLoginSlots }
@@ -71,6 +101,19 @@ func RefreshStudentSession(stuID, staleCookies string) ([]*http.Cookie, error) {
 }
 
 func refreshStudentSessionLocked(stuID, staleCookies string) ([]*http.Cookie, error) {
+	return refreshStudentSessionWithLogin(stuID, staleCookies, LoginWithoutBind)
+}
+
+// RefreshStudentSessionOnce lets a paced administrative batch reuse exactly
+// the same locks, failure classification and conditional persistence while
+// owning its own retry schedule.
+func RefreshStudentSessionOnce(stuID, staleCookies string) ([]*http.Cookie, error) {
+	unlock := LockStudentSession(stuID)
+	defer unlock()
+	return refreshStudentSessionWithLogin(stuID, staleCookies, LoginWithoutBindOnce)
+}
+
+func refreshStudentSessionWithLogin(stuID, staleCookies string, login func(string, string) ([]*http.Cookie, error)) ([]*http.Cookie, error) {
 	current, err := database.GetStudentByStuID(stuID)
 	if err != nil {
 		return nil, fmt.Errorf("读取学生信息失败: %w", err)
@@ -79,6 +122,9 @@ func refreshStudentSessionLocked(stuID, staleCookies string) ([]*http.Cookie, er
 		return nil, errors.New("学生账号连续三天认证失败，任务已锁定；请更新密码并重新验证绑定")
 	}
 	if err := EnsureStudentNotBanned(stuID); err != nil {
+		return nil, err
+	}
+	if err := EnsureStudentHasEligibleBinding(stuID); err != nil {
 		return nil, err
 	}
 
@@ -95,10 +141,27 @@ func refreshStudentSessionLocked(stuID, staleCookies string) ([]*http.Cookie, er
 	if strings.TrimSpace(current.Password) == "" {
 		return nil, errors.New("学生账号缺少保存的密码，无法自动重新登录")
 	}
+	// A confirmed credential error cannot be repaired by repeatedly submitting
+	// the same saved password. User re-verification bypasses this path and can
+	// clear the error immediately; automatic attempts resume on the next day.
+	now := time.Now()
+	if current.AuthLastFailureAt != nil &&
+		current.AuthLastFailureAt.In(now.Location()).Format("2006-01-02") == now.Format("2006-01-02") {
+		return nil, errors.New("学生账号验证失败，请更新绑定信息")
+	}
+	// Share failed refresh results as well as successful ones. Otherwise every
+	// waiting task would repeat the same captcha/login after obtaining the lock.
+	if current.CookieRefreshFailedAt != nil && now.Sub(*current.CookieRefreshFailedAt) < 2*time.Minute {
+		return nil, fmt.Errorf("%w，请稍后再试", schoollogin.ErrPlatformTemporary)
+	}
 
 	release := acquireOnDemandLoginSlot()
-	cookies, loginErr := LoginWithoutBind(current.StuID, current.Password)
-	release()
+	defer release()
+	if err := checkSessionLoginHealth(time.Now()); err != nil {
+		return nil, err
+	}
+	cookies, loginErr := login(current.StuID, current.Password)
+	recordSessionLoginHealth(loginErr, time.Now())
 	if loginErr != nil || len(cookies) == 0 {
 		failureMessage := "微学工登录未返回 Cookie"
 		if loginErr != nil {
@@ -119,6 +182,9 @@ func refreshStudentSessionLocked(stuID, staleCookies string) ([]*http.Cookie, er
 			if shouldNotify {
 				SendStudentCredentialFailureNotice(*current, failureMessage)
 			}
+		}
+		if loginErr != nil {
+			return nil, fmt.Errorf("学生会话恢复失败: %w", loginErr)
 		}
 		return nil, errors.New(failureMessage)
 	}

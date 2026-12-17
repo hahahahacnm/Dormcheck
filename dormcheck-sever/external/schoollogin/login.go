@@ -3,6 +3,7 @@ package schoollogin
 import (
 	"dormcheck/utils"
 	"encoding/json"
+	"fmt"
 	"log"
 	"net/http"
 	"net/url"
@@ -69,7 +70,7 @@ func Login(username, password, valCode string, preCookies []*http.Cookie) (*Logi
 	resp, err := client.Do(req)
 	if err != nil {
 		log.Println("请求发送失败:", err)
-		return nil, err
+		return nil, fmt.Errorf("%w: %v", ErrPlatformTemporary, err)
 	}
 	bodyBytes, err := readPlatformResponse(resp)
 	if err != nil {

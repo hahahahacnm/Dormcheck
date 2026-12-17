@@ -33,13 +33,18 @@ type activityAuditNotice struct {
 // StartActivityAuditor checks tasks once a day, away from the evening sign-in peak.
 func StartActivityAuditor() <-chan struct{} {
 	ready := make(chan struct{})
-	go auditActivities(ready)
-	startConfiguredDailyJob("activity_audit_time", "04:00", false, func() { auditActivities(nil) })
+	// Starting the service must not query the school platform immediately.
+	// In particular, a restart during the night used to hit the captcha and
+	// activity endpoints before the configured audit time. The worker can start
+	// independently; the configured daily job is the only audit trigger.
+	close(ready)
+	startConfiguredDailyJob("activity_audit_time", "15:30", false, func() { auditActivities(nil) })
 	return ready
 }
 
 func auditActivities(ready chan<- struct{}) {
-	auditActivitiesWithCookieRefresh(ready, true)
+	// The audit must not become a second all-account keepalive system.
+	auditActivitiesWithCookieRefresh(ready, false)
 }
 
 func auditActivitiesWithCookieRefresh(ready chan<- struct{}, allowCookieRefresh bool) {
@@ -102,6 +107,7 @@ func auditActivitiesWithCookieRefresh(ready chan<- struct{}, allowCookieRefresh 
 		candidateByID[candidate.StuID] = candidate
 	}
 	sessionFailures, otherFailures, skippedStudents := 0, 0, 0
+	consecutivePlatformFailures := 0
 	for _, stuID := range studentIDs {
 		candidate, exists := candidateByID[stuID]
 		if !exists || candidate.AuthStatus == "locked" {
@@ -135,12 +141,27 @@ func auditActivitiesWithCookieRefresh(ready chan<- struct{}, allowCookieRefresh 
 		if err != nil {
 			if errors.Is(err, schoollogin.ErrSessionExpired) {
 				sessionFailures++
+				consecutivePlatformFailures = 0
 			} else {
 				otherFailures++
+				// A timeout/5xx from the upstream platform is shared by all
+				// students. Stop probing after two consecutive temporary
+				// failures; otherwise a single outage creates one timeout per
+				// bound account and can overload both sides.
+				if errors.Is(err, schoollogin.ErrPlatformTemporary) {
+					consecutivePlatformFailures++
+					if consecutivePlatformFailures >= 2 {
+						log.Printf("活动审计检测到上游平台连续不可用，停止本轮后续查询并保留现有任务")
+						break
+					}
+				} else {
+					consecutivePlatformFailures = 0
+				}
 			}
 			log.Printf("活动审计暂时跳过学号 %s（活动接口不可用）: %v", selectedStudent, err)
 			continue
 		}
+		consecutivePlatformFailures = 0
 		querySuccesses++
 		if len(activities) > 0 {
 			studentHasConclusiveList[selectedStudent] = true

@@ -37,7 +37,7 @@ func main() {
 
 	// ✅ 启动自动任务调度器 & 每日重置器（必须在主线程之外执行）
 	go scheduler.StartResetWorker()
-	go scheduler.StartCookieRefresher()
+	scheduler.StartSessionPreheater()
 	scheduler.StartInvalidAccountTaskDisabler()
 	auditReady := scheduler.StartActivityAuditor()
 	go func() {

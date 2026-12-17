@@ -11,7 +11,7 @@ import (
 )
 
 func loadReplacementActivity(task *database.Task, activityID string) error {
-	activities, err := student.GetStudentActivityList(task.StuID)
+	activities, err := student.GetStudentActivityListWithSessionRecovery(task.StuID)
 	if err != nil {
 		return errors.New("读取活动失败，请检查学生登录状态后重试")
 	}

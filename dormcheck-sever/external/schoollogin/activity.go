@@ -47,7 +47,7 @@ func GetActivityList(cookies []*http.Cookie) ([]Activity, error) {
 	client := newSchoolClient()
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("请求失败: %v", err)
+		return nil, fmt.Errorf("%w: 请求失败: %v", ErrPlatformTemporary, err)
 	}
 	body, err := readPlatformResponse(resp)
 	if err != nil {

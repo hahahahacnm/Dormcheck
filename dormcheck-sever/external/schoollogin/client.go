@@ -40,7 +40,7 @@ func newSchoolClient() *http.Client {
 	if seconds > 120 {
 		seconds = 120
 	}
-	return &http.Client{Timeout: time.Duration(seconds) * time.Second, CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+	return &http.Client{Transport: platformTraffic, Timeout: time.Duration(seconds) * time.Second, CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
 		return http.ErrUseLastResponse
 	}}
 }

@@ -63,9 +63,8 @@ func LoadSettings() error {
 		"email_code_resend_seconds":      "60",
 		"task_max_retries":               "3",
 		"task_batch_size":                "10",
-		"cookie_refresh_time":            "18:00",
 		"cookie_refresh_concurrency":     "3",
-		"activity_audit_time":            "04:00",
+		"activity_audit_time":            "15:30",
 	}
 
 	for key, value := range defaults {

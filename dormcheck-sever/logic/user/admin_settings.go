@@ -45,7 +45,6 @@ var settingKeys = map[string]bool{
 	"email_code_resend_seconds":      false,
 	"task_max_retries":               false,
 	"task_batch_size":                false,
-	"cookie_refresh_time":            false,
 	"cookie_refresh_concurrency":     false,
 	"activity_audit_time":            false,
 	"jwt_secret":                     true,
@@ -185,7 +184,7 @@ func validateSetting(key, value string) error {
 		if value == "" {
 			return fmt.Errorf("设置项 %q 不能为空", key)
 		}
-	case "cookie_refresh_time", "activity_audit_time":
+	case "activity_audit_time":
 		if _, err := time.Parse("15:04", value); err != nil {
 			return fmt.Errorf("设置项 %q 必须是有效的 24 小时时间（HH:mm）", key)
 		}

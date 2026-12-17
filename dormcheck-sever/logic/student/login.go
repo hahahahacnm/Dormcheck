@@ -245,7 +245,7 @@ func loginWithoutBind(stuID, plainPassword string, attempts int) ([]*http.Cookie
 		// 每次重试都必须重新获取验证码和预登录 cookies
 		base64Img, preCookies, err := schoollogin.GetValidateCodeBase64()
 		if err != nil {
-			return nil, fmt.Errorf("获取验证码失败: %v", err)
+			return nil, fmt.Errorf("获取验证码失败: %w", err)
 		}
 
 		valCode, err := utils.RecognizeCaptcha(base64Img)
@@ -262,7 +262,7 @@ func loginWithoutBind(stuID, plainPassword string, attempts int) ([]*http.Cookie
 				log.Printf("⚠️ 第 %d 次登录验证码错误，重新识别中...\n", i)
 				continue
 			}
-			return nil, fmt.Errorf("登录失败: %v", err)
+			return nil, fmt.Errorf("登录失败: %w", err)
 		}
 
 		// 核心修复：检测平台提示信息是否为验证码错误
