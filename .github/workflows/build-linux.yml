@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       api_base_url:
-        description: Frontend API base URL (use /api/ for the included Nginx setup)
+        description: Frontend API base URL (blank uses the frontend production default; /api/ requires Nginx proxy)
         required: false
 
 permissions:
@@ -48,12 +48,11 @@ jobs:
         run: |
           value="$INPUT_API_BASE_URL"
           if [ -z "$value" ]; then value="$REPOSITORY_API_BASE_URL"; fi
-          if [ -z "$value" ]; then value="/api/"; fi
           case "$value" in
             *[[:space:]]*) echo "API base URL cannot contain whitespace" >&2; exit 1 ;;
           esac
           case "$value" in
-            /api/|http://*|https://*) ;;
+            ""|/api/|http://*|https://*) ;;
             *) echo "Use /api/ or an absolute HTTP(S) API URL" >&2; exit 1 ;;
           esac
           echo "value=$value" >> "$GITHUB_OUTPUT"

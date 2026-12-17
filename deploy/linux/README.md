@@ -23,7 +23,11 @@ The backend listens on port `8081` and applies database migrations during startu
 
 ## 2. Serve the frontend
 
-Serve `frontend/dist` with Nginx or another static web server. The default frontend API base is `/api/`; proxy that path to the backend and remove the `/api/` prefix when forwarding. Example Nginx server block:
+Serve `frontend/dist` with Nginx or another static web server. When neither a workflow input nor a repository variable is set, the build uses the frontend's production default: `https://appdormcheck.kikirepository.cn/`. This matches the existing split-domain deployment, with the frontend at `https://dc.kikirepository.cn/` and the backend at the separate API domain.
+
+For your own deployment, set the repository variable `VITE_API_BASE` in GitHub Actions, or enter `api_base_url` when manually running the workflow. The manual input takes precedence over the repository variable. Use an absolute backend URL (including a trailing slash), or use `/api/` for a same-domain deployment with the reverse proxy below. The URL is compiled into the frontend bundle, so changes require rebuilding and replacing `frontend/dist`.
+
+For the optional `/api/` setup, proxy that path to the backend and remove the `/api/` prefix when forwarding. Example Nginx server block:
 
 ```nginx
 server {
@@ -47,6 +51,6 @@ server {
 }
 ```
 
-If the API is hosted at another URL, set the repository variable `VITE_API_BASE` in GitHub Actions, or enter `api_base_url` when manually running the workflow. Then build and download a new package. The URL is compiled into the frontend bundle.
+If `POST /api/auth/login` returns `405 Method Not Allowed` from the frontend host, check whether the bundle was built with `/api/` while that host only serves static files. For the existing split-domain deployment, rebuild with `api_base_url=https://appdormcheck.kikirepository.cn/` and replace the deployed frontend. Also remove or update a repository `VITE_API_BASE=/api/` override. For a same-domain deployment, configure the `/api/` proxy above instead. The backend routes start at `/auth/`, so the trailing slash on `proxy_pass http://127.0.0.1:8081/;` is required to remove the prefix.
 
 Use HTTPS for public deployments and keep PostgreSQL credentials and other secrets out of the frontend bundle.
