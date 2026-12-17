@@ -39,6 +39,8 @@ const routes = [
     children: [
       { path: '', redirect: '/admin/users' },
       { path: 'users', component: AdminUsers },
+      { path: 'tasks', component: () => import('../views/AdminTasks.vue') },
+      { path: 'tasks/replace', component: () => import('../views/AdminActivityReplacement.vue') },
       { path: 'students/blacklist', component: AdminStudentBlacklist },
       { path: 'updates', component: AdminUpdates },
       { path: 'settings', component: AdminSettings },

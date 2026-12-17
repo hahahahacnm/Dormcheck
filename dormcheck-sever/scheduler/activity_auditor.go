@@ -199,9 +199,14 @@ func auditActivitiesWithCookieRefresh(ready chan<- struct{}, allowCookieRefresh 
 	for activityID, activityTasks := range tasksByActivity {
 		activity, found := resolved[activityID]
 		for _, task := range activityTasks {
+			// A stale list can continue to advertise an activity that SubmitSignin
+			// explicitly rejected. Do not clear that evidence or delete its config.
+			if task.ActivityState == "upstream_disabled" {
+				continue
+			}
 			if !found {
 				if activityDateExpired(task.ActivityEndDate, time.Now()) {
-					notices = append(notices, pauseTaskForActivity(task, "expired", "活动已从平台列表移除，且任务记录的有效期已结束。")...)
+					notices = append(notices, pauseTaskForActivity(task, "expired", "活动已从平台列表移除，且任务记录的有效期已结束。请核对是否存在同名或相似名称、但 ID 不同的新活动，并在任务详情中更换。")...)
 					continue
 				}
 				if activityStartsInFuture(task.ActivityStartDate, time.Now()) {
@@ -322,7 +327,7 @@ func activityIssue(task database.Task, activity schoolActivity, now time.Time) (
 		}
 	}
 	if activityDateExpired(activity.EndDate, now) {
-		return "expired", "活动有效期已于 " + strings.TrimSpace(activity.EndDate) + " 结束。"
+		return "expired", "活动有效期已于 " + strings.TrimSpace(activity.EndDate) + " 结束。请核对是否存在同名或相似名称、但 ID 不同的新活动，并在任务详情中更换。"
 	}
 	if activity.SignType != 1 || activity.QRCodeType > 0 {
 		return "unsupported_mode", "当前活动不是受支持的定位签到模式：" + describeActivityMode(activity.SignType, activity.QRCodeType) + "。"
@@ -354,7 +359,7 @@ func pauseTaskForActivity(task database.Task, state, issue string) []activityAud
 	if task.Enabled && !task.ActivityOverride {
 		updates["enabled"] = false
 	}
-	query := database.DB.Model(&database.Task{}).Where("id = ?", task.ID)
+	query := database.DB.Model(&database.Task{}).Where("id = ? AND activity_id = ? AND activity_state <> ?", task.ID, task.ActivityID, "upstream_disabled")
 	if task.ActivityState != state {
 		query = query.Where("activity_state = ?", task.ActivityState)
 	}
@@ -395,6 +400,9 @@ func syncNormalActivity(task database.Task, activity schoolActivity) (bool, erro
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&current, task.ID).Error; err != nil {
 			return err
 		}
+		if current.ActivityID != task.ActivityID || current.ActivityState == "upstream_disabled" || current.RunningAt != nil {
+			return nil
+		}
 		if (current.ActivityAutoPaused || current.AuthAutoPaused) && !current.ActivityOverride && account.AuthStatus != "locked" && student.EnsureStudentCanEnableTasks(task.StuID) == nil {
 			updates["enabled"] = true
 			updates["activity_auto_paused"] = false
@@ -422,8 +430,12 @@ func syncActivityDetails(task *database.Task, activity schoolActivity) error {
 		"activity_start_date": activity.StartDate, "activity_end_date": activity.EndDate,
 		"activity_time_range": timeRange, "sign_time": signTime,
 	}
-	if err := database.DB.Model(&database.Task{}).Where("id = ?", task.ID).Updates(updates).Error; err != nil {
-		return err
+	result := database.DB.Model(&database.Task{}).Where("id = ? AND activity_id = ? AND running_at IS NULL", task.ID, task.ActivityID).Updates(updates)
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected == 0 {
+		return errors.New("活动已更换或任务正在执行，跳过旧巡检结果")
 	}
 	task.ActivityName = activity.Name
 	task.ActivityCollege = activity.College
@@ -447,33 +459,14 @@ func deleteTaskForMissingActivity(task database.Task) []activityAuditNotice {
 }
 
 func activityNoticesForTask(task database.Task, issue string) []activityAuditNotice {
-	var recipients []struct {
-		Email string
-		Name  string
-	}
-	if err := database.DB.Table("user_students").Select("users.email, user_students.name").
-		Joins("JOIN users ON users.id = user_students.user_id").
-		Where("user_students.stu_id = ?", task.StuID).Find(&recipients).Error; err != nil {
-		log.Printf("查询活动任务关联用户失败: task=%d: %v", task.ID, err)
+	email := strings.TrimSpace(task.NotifyEmail)
+	if email == "" {
 		return nil
 	}
-	notices := make([]activityAuditNotice, 0, len(recipients))
-	seen := make(map[string]struct{}, len(recipients))
-	for _, recipient := range recipients {
-		if _, ok := seen[recipient.Email]; ok {
-			continue
-		}
-		seen[recipient.Email] = struct{}{}
-		studentName := task.Name
-		if studentName == "" {
-			studentName = recipient.Name
-		}
-		notices = append(notices, activityAuditNotice{
-			Email: recipient.Email, StudentName: studentName, StuID: task.StuID,
-			ActivityID: task.ActivityID, ActivityName: task.ActivityName, Issue: issue,
-		})
-	}
-	return notices
+	return []activityAuditNotice{{
+		Email: email, StudentName: task.Name, StuID: task.StuID,
+		ActivityID: task.ActivityID, ActivityName: task.ActivityName, Issue: issue,
+	}}
 }
 
 func activityDateExpired(value string, now time.Time) bool {

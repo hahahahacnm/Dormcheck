@@ -526,6 +526,9 @@ func RegisterStudentRoutes(app *fiber.App) {
 			return utils.RespondJSON(c, 403, false, "请先绑定该学生账号，才能操作此共享任务", nil)
 		}
 		if data.Enabled {
+			if task.ActivityState == "upstream_disabled" {
+				return utils.RespondJSON(c, 400, false, "活动已被微学工判定不可用，请更换有效活动后再启用", nil)
+			}
 			if err := student.EnsureStudentNotBanned(task.StuID); err != nil {
 				return utils.RespondJSON(c, 403, false, err.Error(), nil)
 			}

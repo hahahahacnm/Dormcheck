@@ -184,6 +184,19 @@ func SendActivityIssueEmail(to, stuName, stuId, activityID, activityName, issue 
 	return SendMail(to, "签到活动状态异常提醒", htmlBody, "", "")
 }
 
+func SendActivityUnavailableEmail(to, stuName, stuID, activityID, activityName, issue string, detectedAt time.Time) error {
+	body := fmt.Sprintf(`<p>您好，当前托管的活动已被微学工判定为不可用，任务已暂停，不再重复尝试。</p>
+		<p>学生：<strong>%s</strong>（学号：%s）</p>
+		<p>原活动：<strong>%s</strong>（ID：%s）</p>
+		<p style="color:#b42318;">%s</p>
+		<p>请查看是否存在新发布的签到活动。新旧活动可能名称相同或相似，但 ID 不同；请核对活动 ID、适用范围及执行时段，在任务详情中更换活动。</p>
+		<p>原有地点和通知邮箱已保留。此提醒仅发送给任务指定的通知邮箱。</p>
+		<p>检测时间：%s</p>`,
+		html.EscapeString(stuName), html.EscapeString(stuID), html.EscapeString(activityName),
+		html.EscapeString(activityID), html.EscapeString(issue), detectedAt.Format("2006-01-02 15:04:05"))
+	return SendMail(to, "托管活动已不可用，请检查是否需要更换", body, "", "")
+}
+
 func SendActivityRecoveryEmail(to, stuName, stuID, activityID, activityName string, sendTime time.Time) error {
 	body := fmt.Sprintf(`<p>您好，学生 <strong>%s</strong>（学号：%s）的签到活动 <strong>%s</strong>（ID：%s）已恢复正常。</p><p>此前由系统自动暂停的任务已恢复运行，请在任务管理中查看当前计划。</p><p>检测时间：%s</p>`, html.EscapeString(stuName), html.EscapeString(stuID), html.EscapeString(activityName), html.EscapeString(activityID), sendTime.Format("2006-01-02 15:04:05"))
 	return SendMail(to, "签到活动恢复提醒", body, "", "")

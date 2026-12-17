@@ -1,5 +1,48 @@
 import instance from './index'
 
+export interface ActivityMapping { from: string; to: string }
+export interface ReplacementActivityOption {
+  id: string
+  name: string
+  college: string
+  time_range: string
+  start_date: string
+  end_date: string
+}
+export async function getReplacementActivityOptions(sourceID: string) {
+  return (await instance.get<{ sample_stu_id: string; activities: ReplacementActivityOption[] }>(`/admin/activity-replacement-options/${encodeURIComponent(sourceID)}`, { timeout: 120000 })).data
+}
+export interface ActivityReplacementGroup extends ActivityMapping {
+  old_name: string
+  new_name: string
+  time_range: string
+  start_date: string
+  end_date: string
+  count: number
+  samples: Array<{ stu_id: string; error?: string }>
+  error?: string
+}
+export interface ActivityReplacementJob {
+  id: string
+  stage: 'checking' | 'ready' | 'applying' | 'done' | 'failed' | 'expired' | 'cancelled'
+  message: string
+  groups: ActivityReplacementGroup[] | null
+  created_at: string
+  expires_at: string
+}
+export async function checkActivityReplacement(mappings: ActivityMapping[]) {
+  return (await instance.post<ActivityReplacementJob>('/admin/activity-replacements', { mappings })).data
+}
+export async function getActivityReplacement(id: string) {
+  return (await instance.get<ActivityReplacementJob>(`/admin/activity-replacements/${id}`)).data
+}
+export async function confirmActivityReplacement(id: string) {
+  return (await instance.post<ActivityReplacementJob>(`/admin/activity-replacements/${id}/confirm`)).data
+}
+export async function cancelActivityReplacement(id: string) {
+  return (await instance.delete<ActivityReplacementJob>(`/admin/activity-replacements/${id}`)).data
+}
+
 export interface RecoveryStatus {
   running: boolean
   stage: string
@@ -100,6 +143,7 @@ export interface AdminTask {
   Address: string
   Longitude: number
   Latitude: number
+  NotifyEmail: string
   SignTime: string
   Enabled: boolean
   ExecStatus: string

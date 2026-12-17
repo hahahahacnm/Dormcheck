@@ -16,6 +16,7 @@ import (
 
 func RegisterAdminRoutes(app *fiber.App) {
 	admin := app.Group("/admin", middleware.JwtAuth, middleware.UserNotBanned, middleware.AdminAuth)
+	registerActivityReplacementRoutes(admin)
 	settingsAdmin := app.Group("/admin/settings", middleware.JwtAuth, middleware.UserNotBanned, middleware.SuperAdminAuth)
 
 	admin.Get("/recovery", func(c *fiber.Ctx) error {
@@ -382,6 +383,9 @@ func RegisterAdminRoutes(app *fiber.App) {
 			return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "任务不存在"})
 		}
 		if body.Enabled {
+			if task.ActivityState == "upstream_disabled" {
+				return c.Status(400).JSON(fiber.Map{"error": "活动已被微学工判定不可用，请更换有效活动后再启用"})
+			}
 			if err := student.EnsureStudentHasEligibleBinding(task.StuID); err != nil {
 				return c.Status(fiber.StatusForbidden).JSON(fiber.Map{"error": err.Error(), "message": err.Error()})
 			}

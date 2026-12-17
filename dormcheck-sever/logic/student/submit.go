@@ -146,6 +146,9 @@ func executeSignTaskLocked(task *database.Task, manual bool) error {
 	if task.CancelAfterRun {
 		return errors.New("该任务已被取消")
 	}
+	if task.ActivityState == "upstream_disabled" {
+		return errors.New(task.ActivityIssue)
+	}
 	now := time.Now()
 	if !IsTaskWithinExecutionWindow(*task, now) {
 		return ErrManualRunOutsideWindow
@@ -259,7 +262,60 @@ func executeSignTask(task *database.Task, manual bool) error {
 	if strings.TrimSpace(msg) == "" {
 		msg = "第三方平台未返回失败原因"
 	}
+	if isActivityDisabledMessage(msg) {
+		return stopDisabledActivity(task, msg, manual)
+	}
 	return updateAndReturn("failed", msg)
+}
+
+// Only explicit activity lifecycle errors are terminal. Authentication expiry,
+// network errors and the end of today's sign-in window are not evidence of this.
+func isActivityDisabledMessage(msg string) bool {
+	for _, marker := range []string{
+		"活动已过期", "活动已经过期", "活动已结束", "活动已经结束",
+		"活动已停用", "活动已关闭", "活动不存在", "活动已删除", "活动已被删除",
+		"活动已失效", "活动已被停用", "活动已被关闭",
+		"无权参加该活动", "无权限参加该活动", "不在该活动参与范围内",
+	} {
+		if strings.Contains(msg, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+func stopDisabledActivity(task *database.Task, upstream string, manual bool) error {
+	now := time.Now()
+	issue := fmt.Sprintf("微学工明确返回当前活动不可用：%s。任务已暂停，不再重试。请检查是否已发布新的活动；同名或相似名称的活动可能具有不同 ID，请核对后在详情中更换活动。", upstream)
+	updates := map[string]interface{}{
+		"enabled": false, "activity_state": "upstream_disabled", "activity_issue": issue,
+		"activity_checked_at": now, "activity_auto_paused": task.Enabled || task.ActivityAutoPaused,
+		"activity_override": false,
+	}
+	if manual {
+		updates["last_manual_at"], updates["last_manual_status"], updates["last_manual_error"] = now, "failed", issue
+	} else {
+		updates["exec_status"], updates["last_error"], updates["executed_at"] = "failed", issue, now
+	}
+	result := database.DB.Model(&database.Task{}).
+		Where("id = ? AND running_at = ? AND activity_id = ? AND activity_state <> ?", task.ID, task.RunningAt, task.ActivityID, "upstream_disabled").
+		Updates(updates)
+	if result.Error != nil {
+		return fmt.Errorf("%w: %v", ErrTaskResultNotSaved, result.Error)
+	}
+	if result.RowsAffected == 0 {
+		return ErrTaskResultNotSaved
+	}
+	// Persist the terminal state before sending; subsequent dispatcher ticks
+	// cannot produce either another request or a repeated failure notification.
+	if !manual && strings.TrimSpace(task.NotifyEmail) != "" {
+		go func(snapshot database.Task) {
+			if err := utils.SendActivityUnavailableEmail(snapshot.NotifyEmail, snapshot.Name, snapshot.StuID, snapshot.ActivityID, snapshot.ActivityName, upstream, now); err != nil {
+				log.Printf("发送活动停用通知失败: task=%d: %v", snapshot.ID, err)
+			}
+		}(*task)
+	}
+	return errors.New(issue)
 }
 
 func postSignin(task *database.Task, cookies []*http.Cookie) signSubmitResult {

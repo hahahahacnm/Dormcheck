@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
-import { ArrowLeft, LogOut, NotebookPen, Settings, Shield, Users } from 'lucide-vue-next'
+import { ArrowLeft, ListChecks, LogOut, NotebookPen, Settings, Shield, Users } from 'lucide-vue-next'
 import { getCurrentUser, logoutApi } from '../api/auth'
 import { useUser } from '../composables/useUser'
 import { useToast } from '../composables/useToast'
@@ -16,13 +16,14 @@ const allowed = computed(() => userRole.value === 0 || userRole.value === 3)
 const verified = ref(false)
 const sections = computed(() => [
   { name: '用户管理', path: '/admin/users', icon: Users },
+  { name: '任务管理', path: '/admin/tasks', icon: ListChecks },
   { name: '内容发布', path: '/admin/updates', icon: NotebookPen },
   ...(userRole.value === 3 ? [{ name: '参数设置', path: '/admin/settings', icon: Settings }] : []),
 ])
-const currentPage = computed(() => route.path.startsWith('/admin/students/') ? '学生封禁与黑名单' : sections.value.find(item => route.path === item.path)?.name || '后台管理')
+const currentPage = computed(() => route.path.startsWith('/admin/students/') ? '学生封禁与黑名单' : route.path === '/admin/tasks/replace' ? '活动批量替换' : sections.value.find(item => route.path === item.path)?.name || '后台管理')
 
 function isCurrent(path: string) {
-  return route.path === path || (path === '/admin/users' && route.path.startsWith('/admin/students/'))
+  return route.path === path || (path === '/admin/users' && route.path.startsWith('/admin/students/')) || (path === '/admin/tasks' && route.path.startsWith('/admin/tasks/'))
 }
 
 async function refreshIdentity() {
