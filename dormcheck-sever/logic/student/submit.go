@@ -18,7 +18,91 @@ import (
 var ErrTaskAlreadyRunning = errors.New("任务正在执行，请稍后查看结果")
 var ErrTaskResultNotSaved = errors.New("任务执行结果未能保存")
 
-const TaskClaimStaleAfter = 5 * time.Minute
+// TaskClaimStaleAfter leaves enough budget for bounded sign retries plus an
+// on-demand CAPTCHA login without another worker claiming the same task.
+const TaskClaimStaleAfter = 10 * time.Minute
+
+var signRetryDelays = []time.Duration{time.Second, 2 * time.Second}
+
+type signSubmitResult struct {
+	isOK      bool
+	msg       string
+	retryable bool
+	err       error
+}
+
+type signSubmitFunc func(cookies []*http.Cookie) signSubmitResult
+
+type signSessionRefreshFunc func(staleCookies string) ([]*http.Cookie, error)
+
+func isSessionExpiredMessage(msg string) bool {
+	msg = strings.TrimSpace(msg)
+	for _, keyword := range []string{
+		"未登录", "请登录", "重新登录", "登录已过期", "登录过期", "登录失效", "登录已失效",
+		"会话已失效", "会话过期", "身份认证失效", "认证已过期",
+	} {
+		if strings.Contains(msg, keyword) {
+			return true
+		}
+	}
+	return false
+}
+
+// submitWithSessionRecovery submits a sign-in request, refreshes the upstream
+// session once when SSO rejects the saved cookie, and retries temporary upstream
+// failures a bounded number of times.
+func submitWithSessionRecovery(stuID string, cookies []*http.Cookie, cookieString string, submit signSubmitFunc, refresh signSessionRefreshFunc, wait func(time.Duration)) (bool, string, error) {
+	refreshed := false
+	retries := 0
+	for {
+		result := submit(cookies)
+		sessionExpired := (result.err != nil && errors.Is(result.err, schoollogin.ErrSessionExpired)) ||
+			(result.err == nil && !result.isOK && isSessionExpiredMessage(result.msg))
+		if sessionExpired {
+			if refreshed {
+				if result.err != nil {
+					return false, "", fmt.Errorf("%w；自动重新登录后会话仍未恢复", result.err)
+				}
+				return false, "", fmt.Errorf("微学工会话已失效，自动重新登录后仍提示: %s", result.msg)
+			}
+			if refresh == nil {
+				if result.err != nil {
+					return false, "", result.err
+				}
+				return false, "", fmt.Errorf("微学工会话已失效: %s", result.msg)
+			}
+			log.Printf("🔐 学号 %s 登录状态已失效，尝试自动重新登录...", stuID)
+			freshCookies, refreshErr := refresh(cookieString)
+			if refreshErr != nil || len(freshCookies) == 0 {
+				if refreshErr == nil {
+					refreshErr = errors.New("未获取到新的 Cookie")
+				}
+				log.Printf("⚠️ 学号 %s 自动重新登录失败: %v", stuID, refreshErr)
+				if result.err != nil {
+					return false, "", fmt.Errorf("%w；自动重新登录失败: %v", result.err, refreshErr)
+				}
+				return false, "", fmt.Errorf("微学工会话已失效；自动重新登录失败: %v", refreshErr)
+			}
+			log.Printf("✅ 学号 %s 自动重新登录成功，重试本次签到", stuID)
+			cookies = freshCookies
+			cookieString = utils.SerializeCookies(freshCookies)
+			refreshed = true
+			retries = 0
+			continue
+		}
+		if result.err != nil {
+			if result.retryable && retries < len(signRetryDelays) {
+				delay := signRetryDelays[retries]
+				retries++
+				log.Printf("🔁 学号 %s 签到请求暂时失败（第 %d 次重试，%s 后）: %v", stuID, retries, delay, result.err)
+				wait(delay)
+				continue
+			}
+			return false, "", result.err
+		}
+		return result.isOK, result.msg, nil
+	}
+}
 
 // ExecuteSignTask 执行一次签到任务，并更新状态和错误信息
 func ExecuteSignTask(task *database.Task) error {
@@ -136,17 +220,48 @@ func executeSignTask(task *database.Task, manual bool) error {
 	if err := database.DB.First(&stu, "stu_id = ?", task.StuID).Error; err != nil {
 		return updateAndReturn("failed", fmt.Sprintf("找不到学号 %s 对应的学生信息", task.StuID))
 	}
-	if stu.Cookies == "" {
-		return updateAndReturn("failed", "用户未登录或 Cookie 缺失")
-	}
 
 	// 解析 cookie
-	cookies, err := utils.DeserializeCookies(stu.Cookies)
-	if err != nil {
-		return updateAndReturn("failed", fmt.Sprintf("cookie 解析失败: %v", err))
+	cookieString := stu.Cookies
+	var cookies []*http.Cookie
+	if stu.Cookies != "" {
+		parsed, err := utils.DeserializeCookies(stu.Cookies)
+		if err != nil {
+			return updateAndReturn("failed", fmt.Sprintf("cookie 解析失败: %v", err))
+		}
+		cookies = parsed
+	}
+	if len(cookies) == 0 {
+		freshCookies, refreshErr := RefreshStudentSession(task.StuID, stu.Cookies)
+		if refreshErr != nil {
+			return updateAndReturn("failed", fmt.Sprintf("用户未登录或 Cookie 缺失；自动重新登录失败: %v", refreshErr))
+		}
+		cookies = freshCookies
+		cookieString = utils.SerializeCookies(cookies)
 	}
 
-	// 构造请求
+	isOK, msg, err := submitWithSessionRecovery(
+		task.StuID, cookies, cookieString,
+		func(c []*http.Cookie) signSubmitResult { return postSignin(task, c) },
+		func(staleCookies string) ([]*http.Cookie, error) {
+			return RefreshStudentSession(task.StuID, staleCookies)
+		},
+		time.Sleep,
+	)
+	if err != nil {
+		return updateAndReturn("failed", err.Error())
+	}
+
+	if isOK || msg == "该活动已经签到成功" {
+		return updateAndReturn("success", "")
+	}
+	if strings.TrimSpace(msg) == "" {
+		msg = "第三方平台未返回失败原因"
+	}
+	return updateAndReturn("failed", msg)
+}
+
+func postSignin(task *database.Task, cookies []*http.Cookie) signSubmitResult {
 	form := url.Values{
 		"ActivityId":     {task.ActivityID},
 		"ReasonText":     {""},
@@ -158,48 +273,40 @@ func executeSignTask(task *database.Task, manual bool) error {
 	}
 	req, err := http.NewRequest("POST", schoollogin.SubmitSigninURL, strings.NewReader(form.Encode()))
 	if err != nil {
-		return updateAndReturn("failed", fmt.Sprintf("请求构造失败: %v", err))
+		return signSubmitResult{err: fmt.Errorf("请求构造失败: %v", err)}
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("User-Agent", "Mozilla/5.0")
 
-	// 添加 Cookie
 	var cookieStrs []string
 	for _, ck := range cookies {
 		cookieStrs = append(cookieStrs, ck.Name+"="+ck.Value)
 	}
 	req.Header.Set("Cookie", strings.Join(cookieStrs, "; "))
 
-	// 发送请求
 	client := schoollogin.NewSchoolClient()
 	resp, err := client.Do(req)
 	if err != nil {
-		return updateAndReturn("failed", fmt.Sprintf("请求发送失败: %v", err))
+		return signSubmitResult{retryable: true, err: fmt.Errorf("请求发送失败: %v", err)}
 	}
 	body, err := schoollogin.ReadPlatformResponse(resp)
 	if err != nil {
-		return updateAndReturn("failed", err.Error())
+		if errors.Is(err, schoollogin.ErrSessionExpired) {
+			return signSubmitResult{err: err}
+		}
+		return signSubmitResult{retryable: errors.Is(err, schoollogin.ErrPlatformTemporary), err: err}
 	}
 
-	// 解析响应
 	var result map[string]interface{}
 	if err := json.Unmarshal(body, &result); err != nil {
-		return updateAndReturn("failed", fmt.Sprintf("响应解析失败: %v", err))
+		return signSubmitResult{retryable: true, err: fmt.Errorf("响应解析失败: %v", err)}
 	}
-
-	// 提取结果
 	isOK, _ := result["isok"].(bool)
 	msg, _ := result["msg"].(string)
-
-	// 判断状态
-	if isOK || msg == "该活动已经签到成功" {
-		return updateAndReturn("success", "")
-	} else {
-		if strings.TrimSpace(msg) == "" {
-			msg = "第三方平台未返回失败原因"
-		}
-		return updateAndReturn("failed", msg)
+	if !isOK && strings.TrimSpace(msg) == "" {
+		msg = "第三方平台未返回失败原因"
 	}
+	return signSubmitResult{isOK: isOK, msg: msg}
 }
 
 // Each automatic run has one success notification, or a first and final

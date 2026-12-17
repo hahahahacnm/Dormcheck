@@ -211,7 +211,7 @@ func RegisterStudentRoutes(app *fiber.App) {
 			return utils.RespondJSON(c, 403, false, "请先绑定该学生账号", nil)
 		}
 
-		activities, err := student.GetStudentActivityList(stuID)
+		activities, err := student.GetStudentActivityListWithSessionRecovery(stuID)
 		if err != nil {
 			return utils.RespondJSON(c, 500, false, "获取活动失败: "+err.Error(), nil)
 		}
@@ -264,7 +264,7 @@ func RegisterStudentRoutes(app *fiber.App) {
 			return utils.RespondJSON(c, 403, false, "请先绑定该学生账号", nil)
 		}
 
-		activities, err := student.GetStudentActivityList(data.StuID)
+		activities, err := student.GetStudentActivityListWithSessionRecovery(data.StuID)
 		if err != nil {
 			return utils.RespondJSON(c, 400, false, "读取上游活动属性失败: "+err.Error(), nil)
 		}
@@ -416,7 +416,7 @@ func RegisterStudentRoutes(app *fiber.App) {
 			return utils.RespondJSON(c, 400, false, "不能将共享任务转移到其他学生或活动", nil)
 		}
 
-		activities, err := student.GetStudentActivityList(data.StuID)
+		activities, err := student.GetStudentActivityListWithSessionRecovery(data.StuID)
 		if err != nil {
 			return utils.RespondJSON(c, 400, false, "读取上游活动属性失败: "+err.Error(), nil)
 		}
