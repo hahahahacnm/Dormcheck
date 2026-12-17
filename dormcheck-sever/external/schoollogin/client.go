@@ -28,6 +28,10 @@ const (
 // to its SSO sign-in page because the saved micro-platform session is no longer valid.
 var ErrSessionExpired = errors.New("微学工会话已失效（SSO 统一身份认证），请重新登录并绑定学号")
 
+// ErrPlatformTemporary marks upstream failures that are safe to retry with the
+// same session, such as gateway errors, rate limits or interrupted responses.
+var ErrPlatformTemporary = errors.New("微学工服务暂时不可用")
+
 func newSchoolClient() *http.Client {
 	seconds := config.GetInt("school_request_timeout_seconds", 30)
 	if seconds < 5 {
@@ -48,6 +52,9 @@ func checkPlatformResponse(resp *http.Response, body []byte) error {
 	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
 		return fmt.Errorf("%w（HTTP %d，跳转至 %s）", ErrSessionExpired, resp.StatusCode, resp.Header.Get("Location"))
 	}
+	if resp.StatusCode >= 500 || resp.StatusCode == http.StatusTooManyRequests {
+		return fmt.Errorf("%w（HTTP %d）", ErrPlatformTemporary, resp.StatusCode)
+	}
 	if resp.StatusCode >= 400 {
 		return fmt.Errorf("微学工接口返回 HTTP %d", resp.StatusCode)
 	}
@@ -62,7 +69,7 @@ func readPlatformResponse(resp *http.Response) ([]byte, error) {
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, (4<<20)+1))
 	if err != nil {
-		return nil, fmt.Errorf("读取微学工响应失败: %w", err)
+		return nil, fmt.Errorf("%w: 读取微学工响应失败: %v", ErrPlatformTemporary, err)
 	}
 	if len(body) > 4<<20 {
 		return nil, errors.New("微学工响应过大")

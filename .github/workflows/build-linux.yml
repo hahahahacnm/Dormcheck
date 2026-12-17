@@ -4,6 +4,8 @@ on:
   push:
     branches: [main, master]
     tags: ['v*']
+  pull_request:
+    branches: [main, master]
   workflow_dispatch:
     inputs:
       api_base_url:
@@ -70,7 +72,8 @@ jobs:
         run: |
           set -euo pipefail
           output_root="$RUNNER_TEMP/dormcheck-build"
-          package_dir="$output_root/auto/dormcheck-linux-$GOARCH"
+          package_name="dormcheck-linux-$GOARCH"
+          package_dir="$output_root/$package_name"
           mkdir -p "$package_dir/backend" "$package_dir/frontend"
           CGO_ENABLED=0 GOOS=linux GOARCH="$GOARCH" go -C dormcheck-sever build -trimpath -ldflags='-s -w' -o "$package_dir/backend/dormcheck" .
           cp -a dormcheck-fronted/dist "$package_dir/frontend/"
@@ -78,13 +81,16 @@ jobs:
           cp deploy/linux/README.md "$package_dir/README.md"
           cp LICENSE "$package_dir/LICENSE"
           printf '%s\n' "$GITHUB_SHA" > "$package_dir/BUILD_COMMIT"
-          tar -C "$output_root/auto" -czf "$output_root/auto/dormcheck-linux-$GOARCH.tar.gz" "dormcheck-linux-$GOARCH"
+          tar -C "$output_root" -czf "$output_root/$package_name.tar.gz" "$package_name"
+          (cd "$output_root" && sha256sum "$package_name.tar.gz" > "$package_name.tar.gz.sha256")
 
       - name: Upload package artifact
         uses: actions/upload-artifact@v7
         with:
           name: dormcheck-linux-${{ matrix.goarch }}
-          path: ${{ runner.temp }}/dormcheck-build/**
+          path: |
+            ${{ runner.temp }}/dormcheck-build/dormcheck-linux-${{ matrix.goarch }}.tar.gz
+            ${{ runner.temp }}/dormcheck-build/dormcheck-linux-${{ matrix.goarch }}.tar.gz.sha256
           if-no-files-found: error
           retention-days: 30
 
@@ -106,4 +112,6 @@ jobs:
       - name: Publish release assets
         uses: softprops/action-gh-release@v3
         with:
-          files: release-files/auto/*.tar.gz
+          files: |
+            release-files/*.tar.gz
+            release-files/*.tar.gz.sha256
