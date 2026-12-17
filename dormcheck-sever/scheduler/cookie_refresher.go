@@ -6,7 +6,6 @@ import (
 	"dormcheck/logic/student"
 	"dormcheck/utils"
 	"log"
-	"strings"
 	"sync"
 	"time"
 
@@ -81,6 +80,8 @@ func refreshOneStudent(stu database.Student) {
 }
 
 func refreshStudentSession(stu database.Student, force bool) string {
+	unlock := student.LockStudentSession(stu.StuID)
+	defer unlock()
 	var current database.Student
 	if err := database.DB.First(&current, "stu_id = ?", stu.StuID).Error; err != nil {
 		return "skipped"
@@ -176,101 +177,21 @@ func refreshStudentSession(stu database.Student, force bool) string {
 }
 
 func isStudentCredentialFailure(message string) bool {
-	message = strings.ToLower(message)
-	for _, keyword := range []string{
-		"用户名或密码错误", "用户名或者密码错误", "账号或密码错误", "账户或密码错误", "用户不存在或密码错误",
-		"密码错误", "密码不正确", "密码已过期", "密码过期", "密码过于简单", "账号不存在", "账户不存在", "用户不存在",
-		"账号已锁定", "账户已锁定", "incorrect password", "invalid password", "incorrect username or password", "user does not exist",
-	} {
-		if strings.Contains(message, strings.ToLower(keyword)) {
-			return true
-		}
-	}
-	return false
+	return student.IsStudentCredentialFailure(message)
 }
 
 // Only distinct consecutive calendar days with confirmed credential failures count.
 // Lock the student row to serialize failures with successful re-binding.
 func recordStudentCredentialFailure(stu database.Student, failureMessage string) (shouldNotify, locked bool) {
-	now := time.Now()
-	err := database.DB.Transaction(func(tx *gorm.DB) error {
-		var current database.Student
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&current, "stu_id = ?", stu.StuID).Error; err != nil {
-			return err
-		}
-		if current.LastLogin.After(stu.LastLogin) || current.AuthStatus == "locked" {
-			return nil
-		}
-		days, freshDay := credentialFailureDays(now, current.AuthLastFailureAt, current.AuthFailureDays)
-		if days == 1 && freshDay {
-			current.AuthFailedAt = &now
-		}
-		current.AuthFailureDays = days
-		current.AuthLastFailureAt = &now
-		current.AuthError = failureMessage
-		locked = days >= 3
-		shouldNotify = freshDay && current.AuthNoticeCount < 3 &&
-			(current.AuthNoticeSentAt == nil || current.AuthNoticeSentAt.In(now.Location()).Format("2006-01-02") != now.Format("2006-01-02"))
-		if shouldNotify {
-			current.AuthNoticeSentAt = &now
-			current.AuthNoticeCount++
-		}
-		current.AuthStatus = "invalid"
-		if locked {
-			current.AuthStatus = "locked"
-		}
-		if err := tx.Save(&current).Error; err != nil {
-			return err
-		}
-		if locked {
-			return tx.Model(&database.Task{}).Where("stu_id = ? AND enabled = TRUE", stu.StuID).
-				Updates(map[string]interface{}{"enabled": false, "auth_auto_paused": true}).Error
-		}
-		return nil
-	})
-	if err != nil {
-		log.Printf("保存学生账号异常状态失败: %s: %v", stu.StuID, err)
-		return false, false
-	}
-	return shouldNotify, locked
+	return student.RecordStudentCredentialFailure(stu, failureMessage)
 }
 
 func credentialFailureDays(now time.Time, previous *time.Time, days int) (int, bool) {
-	if previous != nil {
-		last := previous.In(now.Location()).Format("2006-01-02")
-		if last == now.Format("2006-01-02") {
-			return days, false
-		}
-		if last == now.AddDate(0, 0, -1).Format("2006-01-02") && days > 0 {
-			return days + 1, true
-		}
-	}
-	return 1, true
+	return student.CredentialFailureDays(now, previous, days)
 }
 
 func sendStudentCredentialFailureNotice(stu database.Student, failureMessage string) {
-	var bindings []database.UserStudent
-	if err := database.DB.Where("stu_id = ?", stu.StuID).Find(&bindings).Error; err != nil {
-		log.Printf("查询失效学生绑定关系失败: 学号=%s，错误=%v", stu.StuID, err)
-		return
-	}
-	seen := make(map[int]struct{}, len(bindings))
-	for _, binding := range bindings {
-		if _, exists := seen[binding.UserID]; exists {
-			continue
-		}
-		seen[binding.UserID] = struct{}{}
-		var account database.User
-		if err := database.DB.First(&account, binding.UserID).Error; err != nil {
-			log.Printf("查询失效学生所属用户失败: UserID=%d，错误=%v", binding.UserID, err)
-			continue
-		}
-		if err := utils.SendAccountErrorEmail(account.Email, stu.Name, stu.StuID, failureMessage, time.Now()); err != nil {
-			log.Printf("学生账号失效邮件发送失败: UserID=%d，错误=%v", account.ID, err)
-		} else {
-			log.Printf("已发送学生账号失效提醒: UserID=%d，学号=%s", account.ID, stu.StuID)
-		}
-	}
+	student.SendStudentCredentialFailureNotice(stu, failureMessage)
 }
 
 // Reconcile tasks belonging to locked student accounts.
@@ -298,14 +219,7 @@ func disableExpiredInvalidAccountTasks() {
 }
 
 func restoreTasksAfterStudentReverification(stuID string) {
-	result := database.DB.Model(&database.Task{}).
-		Where("stu_id = ? AND (auth_auto_paused = TRUE OR activity_auto_paused = TRUE) AND activity_state = ? AND EXISTS (SELECT 1 FROM students s WHERE s.stu_id = tasks.stu_id AND s.auth_status = 'valid')", stuID, "normal").
-		Updates(map[string]interface{}{"enabled": true, "auth_auto_paused": false, "activity_auto_paused": false})
-	if result.Error != nil {
-		log.Printf("学生重新验证后恢复任务失败: %s: %v", stuID, result.Error)
-	} else if result.RowsAffected > 0 {
-		log.Printf("学生重新验证成功，已恢复学号 %s 的 %d 个任务", stuID, result.RowsAffected)
-	}
+	student.RestoreTasksAfterStudentReverification(stuID)
 }
 
 func lockTasksForInvalidStudent(stuID string) {

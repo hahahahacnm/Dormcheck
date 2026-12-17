@@ -4,6 +4,7 @@ import (
 	"dormcheck/database"
 	"dormcheck/external/schoollogin"
 	"dormcheck/utils"
+	"errors"
 	"fmt"
 )
 
@@ -30,4 +31,22 @@ func GetStudentActivityList(stuID string) ([]schoollogin.Activity, error) {
 	}
 
 	return activities, nil
+}
+
+// GetStudentActivityListWithSessionRecovery is used by interactive requests.
+// When the saved session has expired, it logs in again once with the stored
+// password and retries the activity query.
+func GetStudentActivityListWithSessionRecovery(stuID string) ([]schoollogin.Activity, error) {
+	activities, err := GetStudentActivityList(stuID)
+	if err == nil || !errors.Is(err, schoollogin.ErrSessionExpired) {
+		return activities, err
+	}
+	student, loadErr := database.GetStudentByStuID(stuID)
+	if loadErr != nil {
+		return nil, err
+	}
+	if _, refreshErr := RefreshStudentSession(stuID, student.Cookies); refreshErr != nil {
+		return nil, fmt.Errorf("%w；自动重新登录失败: %v", err, refreshErr)
+	}
+	return GetStudentActivityList(stuID)
 }
